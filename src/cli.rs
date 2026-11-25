@@ -22,7 +22,10 @@ pub struct Cli {
         short = 'c',
         long,
         global = true,
-        help = "Read kami TOML or Mihomo YAML (.yaml/.yml)"
+        help = "Read kami TOML or Mihomo YAML (.yaml/.yml),\n\
+                default directory: $XDG_CONFIG_HOME/kami/ if set,\n\
+                otherwise ~/.config/kami/; first existing file:\n\
+                config.toml, config.yaml, config.yml"
     )]
     pub config: Option<PathBuf>,
     #[arg(

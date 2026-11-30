@@ -24,8 +24,9 @@ usage() {
 Usage: $SCRIPT_NAME --version VERSION
 
 Create a local kami release. VERSION uses three numeric components, such as 0.1.0.
-The script builds and tests a static Linux amd64 binary, writes a ZIP and
-SHA-256 file under dist/, commits version changes, and creates an annotated tag.
+The script builds and tests a static Linux amd64 binary, writes it and a ZIP
+with SHA-256 under dist/, commits version changes, creates an annotated tag,
+and points dist/current to the new release.
 It prints the GitHub release fields and push commands; it does not push.
 EOF
 }
@@ -84,6 +85,12 @@ parse_args() {
     tag=$release_version
 }
 
+check_current_link() {
+    local current_link="$repo_root/dist/current"
+    [[ ! -e $current_link || -L $current_link ]] ||
+        die "cannot replace non-symlink: $current_link"
+}
+
 check_repository() {
     local status_line origin
     repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -113,7 +120,8 @@ check_repository() {
     *) die "cannot make a GitHub release URL from origin: $origin" ;;
     esac
     output_dir="$repo_root/dist/$tag"
-    [[ ! -e $output_dir ]] || die "output directory already exists: $output_dir"
+    [[ ! -e $output_dir && ! -L $output_dir ]] || die "output directory already exists: $output_dir"
+    check_current_link
 }
 
 update_versions() {
@@ -207,6 +215,7 @@ package_release() {
     local checksum
     mkdir -p -- "$output_dir"
     output_created=true
+    cp -- "$work_dir/kami" "$output_dir/kami"
     (cd -- "$work_dir" && python3 -m zipfile -c "$output_dir/$ARCHIVE_NAME" kami)
     python3 -m zipfile -t "$output_dir/$ARCHIVE_NAME"
     (cd -- "$output_dir" && sha256sum "$ARCHIVE_NAME" >"$ARCHIVE_NAME.sha256")
@@ -236,6 +245,19 @@ commit_and_tag() {
     git -C "$repo_root" tag -a "$tag" -m "kami $release_version"
 }
 
+activate_release() {
+    local current_link="$repo_root/dist/current"
+    local pending_link="$output_dir/.current"
+
+    check_current_link
+    ln -s -- "$tag" "$pending_link" || die "release created, but could not prepare $current_link"
+    if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$pending_link" "$current_link"; then
+        rm -f -- "$pending_link"
+        die "release created, but could not update $current_link"
+    fi
+    printf 'Activated %s -> %s\n' "$current_link" "$tag"
+}
+
 print_release_info() {
     printf '\nRelease created locally at commit %s\n' "$(git -C "$repo_root" rev-parse --short HEAD)"
     printf 'Push first:\n  git push origin %s\n  git push origin %s\n' "$branch" "$tag"
@@ -252,7 +274,7 @@ print_release_info() {
 main() {
     parse_args "$@"
     local dependency
-    for dependency in git docker python3 sha256sum readelf grep cut cp chmod mkdir rm id mktemp cat; do
+    for dependency in git docker python3 sha256sum readelf grep cut cp chmod mkdir rm ln id mktemp cat; do
         require_command "$dependency"
     done
     check_repository
@@ -262,6 +284,7 @@ main() {
     build_release
     package_release
     commit_and_tag
+    activate_release
     print_release_info
 }
 

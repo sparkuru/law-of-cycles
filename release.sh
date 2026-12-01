@@ -14,6 +14,9 @@ repo_root=
 repo_url=
 work_dir=
 output_dir=
+install_dir=
+install_link=
+install_tmp_dir=
 files_changed=false
 files_staged=false
 committed=false
@@ -27,6 +30,8 @@ Create a local kami release. VERSION uses three numeric components, such as 0.1.
 The script builds and tests a static Linux amd64 binary, writes it and a ZIP
 with SHA-256 under dist/, commits version changes, creates an annotated tag,
 and points dist/current to the new release.
+It also links ~/.local/bin/kami to dist/current/kami, without replacing an
+unrelated file or symlink.
 It prints the GitHub release fields and push commands; it does not push.
 EOF
 }
@@ -60,6 +65,10 @@ cleanup() {
     if [[ -n $work_dir && -d $work_dir ]]; then
         rm -r -- "$work_dir"
     fi
+    if [[ -n $install_tmp_dir && -d $install_tmp_dir ]]; then
+        rm -f -- "$install_tmp_dir/kami"
+        rmdir -- "$install_tmp_dir"
+    fi
 }
 
 parse_args() {
@@ -89,6 +98,31 @@ check_current_link() {
     local current_link="$repo_root/dist/current"
     [[ ! -e $current_link || -L $current_link ]] ||
         die "cannot replace non-symlink: $current_link"
+}
+
+install_link_target() {
+    python3 -c 'import os, sys; p = sys.argv[1]; print(os.path.normpath(os.path.join(os.path.dirname(p), os.readlink(p))))' "$install_link"
+}
+
+check_install_link() {
+    local parent target
+
+    if [[ -L $install_link ]]; then
+        target=$(install_link_target)
+        case "$target" in
+        "$repo_root/dist/current/kami" | "$repo_root/target/release/kami") ;;
+        *) die "cannot replace unrelated symlink: $install_link -> $target" ;;
+        esac
+    elif [[ -e $install_link ]]; then
+        die "cannot replace non-symlink: $install_link"
+    fi
+
+    parent=$install_dir
+    while [[ ! -e $parent && ! -L $parent ]]; do
+        parent=${parent%/*}
+        [[ -n $parent ]] || parent=/
+    done
+    [[ -d $parent && -w $parent ]] || die "installation directory is not writable: $parent"
 }
 
 check_repository() {
@@ -121,7 +155,11 @@ check_repository() {
     esac
     output_dir="$repo_root/dist/$tag"
     [[ ! -e $output_dir && ! -L $output_dir ]] || die "output directory already exists: $output_dir"
+    [[ ${HOME:-} == /* ]] || die 'HOME must be an absolute path'
+    install_dir="$HOME/.local/bin"
+    install_link="$install_dir/kami"
     check_current_link
+    check_install_link
 }
 
 update_versions() {
@@ -258,6 +296,26 @@ activate_release() {
     printf 'Activated %s -> %s\n' "$current_link" "$tag"
 }
 
+install_release() {
+    local target="$repo_root/dist/current/kami"
+
+    check_install_link
+    if [[ -L $install_link && $(install_link_target) == "$target" ]]; then
+        printf 'Using %s -> %s\n' "$install_link" "$target"
+        return
+    fi
+
+    mkdir -p -- "$install_dir"
+    install_tmp_dir=$(mktemp -d "$install_dir/.kami-release.XXXXXXXXXX")
+    ln -s -- "$target" "$install_tmp_dir/kami"
+    check_install_link
+    python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$install_tmp_dir/kami" "$install_link" ||
+        die "release created, but could not update $install_link"
+    rmdir -- "$install_tmp_dir"
+    install_tmp_dir=
+    printf 'Installed %s -> %s\n' "$install_link" "$target"
+}
+
 print_release_info() {
     printf '\nRelease created locally at commit %s\n' "$(git -C "$repo_root" rev-parse --short HEAD)"
     printf 'Push first:\n  git push origin %s\n  git push origin %s\n' "$branch" "$tag"
@@ -274,7 +332,7 @@ print_release_info() {
 main() {
     parse_args "$@"
     local dependency
-    for dependency in git docker python3 sha256sum readelf grep cut cp chmod mkdir rm ln id mktemp cat; do
+    for dependency in git docker python3 sha256sum readelf grep cut cp chmod mkdir rm rmdir ln id mktemp cat; do
         require_command "$dependency"
     done
     check_repository
@@ -285,6 +343,7 @@ main() {
     package_release
     commit_and_tag
     activate_release
+    install_release
     print_release_info
 }
 
